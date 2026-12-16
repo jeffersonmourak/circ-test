@@ -31,8 +31,9 @@ that can spawn a process and read/write lines can implement another, see
 
 ```
 circuits/              shared example .circ files (and.circ, full_adder.circ)
-ts/                    TypeScript binding + bun:test examples
-zig/src/               Zig binding + std.testing examples
+circuits/sap1/         Ben Eater's 8-bit computer, one file per module (see its README)
+ts/                    TypeScript binding + bun:test examples (examples, sap1)
+zig/src/               Zig binding + std.testing examples (examples, sap1)
 docs/writing-a-binding.md   how to implement a binding in a new language
 ```
 
