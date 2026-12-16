@@ -64,9 +64,13 @@ test("and gate", async () => {
 
 ## API
 
-### `load(circuitPath: string): Promise<Dut>`
+### `load(circuitPath: string, options?: LoadOptions): Promise<Dut>`
 
 Compiles `circuitPath` and opens a simulation session. Throws `CircError` on compile failure or spawn error.
+
+`options.engine` is `"event"` (every gate delay; the default) or `"compiled"` (settled values after each step, about ten times faster; needs a compiler with `--engine=`). Without it the engine is `CIRC_TEST_ENGINE`, else `"event"`.
+
+`options.strict` applies to the compiled engine and defaults to `true`. The compiled engine cannot compute a `ram` whose clock rises in the same step that changes what it stores, or a loop that does not settle. Strict, the step throws a `CircError` that names the place; reset to go on. Not strict, the step succeeds and the affected values read as undefined (provisional in the compiler).
 
 ---
 
@@ -87,6 +91,14 @@ Drive `name` fully undefined (all bits X).
 #### `dut.settle(): Promise<void>`
 
 Drain the event queue — propagate all pending signal changes.
+
+#### `dut.engine: Engine` and `dut.strict: boolean`
+
+The engine the session runs on, and whether a fault fails the step. `strict` is always `true` on the event engine.
+
+#### `dut.faults(): Promise<Fault[]>`
+
+What the compiled engine has to report, as `{ kind: "race" | "nosettle", message }`: the fault that stopped a strict session, or every place a session that is not strict has warned about. `reset()` clears the list. Always empty on the event engine.
 
 #### `dut.reset(): Promise<void>`
 
