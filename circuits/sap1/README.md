@@ -202,28 +202,34 @@ your own, with `count.sim`'s program already in the RAM:
 
 [circ-lang.org/sap1](https://circ-lang.org/sap1)
 
-1. Click **Live**.
-2. Click the `reset` pin twice, on and off. The playground starts with
-   every input low, but the flip-flops are undefined until a reset.
-3. Open **Clock**. It offers the `clock` pin. Choose a frequency and
-   press **Start**.
-4. Watch `out`. One count takes 20 clock cycles, so at 20 Hz the display
-   moves once a second. `carry_flag` lights when the count turns around
-   at 255, and `zero_flag` when it turns again at 0.
+The link opens two panels, Data and Clock.
+
+1. In the Data panel, find the row named `reset` under INPUT. Switch it
+   on, then off. The playground starts with every input low, but the
+   flip-flops are undefined until a reset. The **Reset** button at the
+   foot of that panel is something else: it rebuilds the circuit.
+2. Press **Start** in the Clock panel. The link opens it on the `clock`
+   pin at 200 Hz.
+3. Watch the `out` row at the end of the Data panel, which the link
+   shows in decimal. One count takes 20 clock cycles, so at 200 Hz it
+   moves ten times a second. `carry_flag` lights when the count turns
+   around at 255, and `zero_flag` when it turns again at 0.
 
 To load another program, open the console at the bottom of the page and
 paste the whole of a script from `programs/`. Each line runs in turn.
 Then start the clock again.
 
 The short address forwards to a playground link, which carries the
-source and the RAM's kept image. The `reset` pin
+source, the RAM's kept image, and the panels to open: Data in decimal,
+and Clock on the `clock` pin at 200 Hz. The `reset` pin
 restarts the computer and leaves the RAM alone. The console's `reset`
 command rebuilds the circuit: it puts the kept image back, so the count
 program returns even after a pasted script replaced it. A RAM with no
 kept image would come back empty.
 
-To make a fresh link after an edit, press **Share**. A link has room
-for 8192 characters, and this project uses about 7800 of them. The
+To make a fresh link after an edit, press **Share**. The link records
+the panels open at that moment. A link has room for 8192 characters,
+and this project uses about 7900 of them. The
 target of the short address is generated in the compiler repository:
 `bun run scripts/sap1-link.ts <this directory>` in `site/`.
 
