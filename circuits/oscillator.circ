@@ -1,0 +1,6 @@
+// A loop that never settles while enable is high: the gate feeds its own
+// inverse back. It shows what each engine does when a circuit oscillates.
+input enable
+and gate(a = enable, b = inv.out)
+not inv(in = gate.out)
+output out(in = gate.out)

@@ -115,6 +115,44 @@ test "and gate" {
 zig build test                      # add CIRC_COMPILE_BIN=... if not on PATH
 ```
 
+## Choosing the engine
+
+`circ-compile` has two engines. The **event** engine models every gate delay;
+it is the default and the one to use when timing matters. The **compiled**
+engine gives the settled value of every signal after each step and nothing in
+between, about ten times faster. It needs a compiler that has `--engine=`;
+against an older one the binding fails with a message that says so.
+
+Ask for it per circuit, or for a whole run with `CIRC_TEST_ENGINE=compiled`
+(an explicit option wins):
+
+```ts
+const dut = await load("circuits/and.circ", { engine: "compiled" });
+```
+
+```zig
+var dut = try circ.Dut.loadWith(gpa, "circuits/and.circ", .{ .engine = .compiled });
+```
+
+The compiled engine cannot compute two things: a `ram` whose clock rises in
+the same step that changes what it stores, when it cannot tell which came
+first, and a feedback loop that does not settle. `strict`, true by default,
+decides what follows.
+
+- **Strict.** The step fails with an error that names the place and suggests
+  the event engine. Reset the session to go on.
+- **Not strict** (`strict: false`, `.strict = false`). The step succeeds and
+  the affected values read as undefined. This behavior is provisional in the
+  compiler.
+
+Either way `faults()` lists what the engine met; it is empty on the event
+engine. The SAP-1 suite passes on both engines:
+
+```sh
+CIRC_TEST_ENGINE=compiled bun test
+CIRC_TEST_ENGINE=compiled zig build test
+```
+
 ## Finding `circ-compile`
 
 Both bindings resolve the compiler the same way: the `CIRC_COMPILE_BIN`

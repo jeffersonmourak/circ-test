@@ -19,7 +19,38 @@ export interface Reading {
   width: number;
 }
 
+/**
+ * The engine that runs the circuit. `event` models every gate delay and is
+ * the default. `compiled` gives the settled value of every signal after each
+ * step and nothing in between, about ten times faster.
+ */
+export type Engine = "event" | "compiled";
+
+export interface LoadOptions {
+  /** Default: `CIRC_TEST_ENGINE`, else `event`. */
+  engine?: Engine;
+  /**
+   * Compiled engine only; default `true`. Strict: a ram race or a loop that
+   * does not settle fails the step. Not strict: the step succeeds, the
+   * affected values become undefined, and `faults()` lists what happened.
+   */
+  strict?: boolean;
+}
+
+/** Something the compiled engine could not compute, and where. */
+export interface Fault {
+  kind: "race" | "nosettle";
+  message: string;
+}
+
 export class CircError extends Error {}
+
+function defaultEngine(): Engine {
+  const name = process.env.CIRC_TEST_ENGINE;
+  if (name === undefined || name === "" || name === "event") return "event";
+  if (name === "compiled") return "compiled";
+  throw new CircError(`CIRC_TEST_ENGINE must be "event" or "compiled", not "${name}"`);
+}
 
 /** Buffers a byte stream into newline-delimited lines, awaitable one at a time. */
 class LineReader {
@@ -57,17 +88,32 @@ class LineReader {
 /** A circuit under test: one `circ-compile --sim` subprocess, driven by pin name. */
 export class Dut {
   readonly pins = new Map<string, PinInfo>();
+  /** The engine this session runs on. */
+  readonly engine: Engine;
+  /** Whether a fault of the compiled engine fails the step. Always true on the event engine. */
+  readonly strict: boolean;
   #child: ChildProcessWithoutNullStreams;
   #reader: LineReader;
 
-  constructor(child: ChildProcessWithoutNullStreams, reader: LineReader) {
+  constructor(child: ChildProcessWithoutNullStreams, reader: LineReader, engine: Engine, strict: boolean) {
+    this.engine = engine;
+    this.strict = strict;
     this.#child = child;
     this.#reader = reader;
   }
 
   /** Compile `circuitPath` and open a drive session. Throws on compile errors. */
-  static async load(circuitPath: string): Promise<Dut> {
-    const child = spawn(BINARY, [circuitPath, "--sim"], { stdio: ["pipe", "pipe", "pipe"] });
+  static async load(circuitPath: string, options: LoadOptions = {}): Promise<Dut> {
+    const engine = options.engine ?? defaultEngine();
+    const strict = engine === "event" ? true : (options.strict ?? true);
+    const args = [circuitPath, "--sim"];
+    // The event engine is asked for by saying nothing, so an older compiler,
+    // which knows no other engine, still serves it.
+    if (engine === "compiled") {
+      args.push("--engine=compiled");
+      if (!strict) args.push("--engine-strict=off");
+    }
+    const child = spawn(BINARY, args, { stdio: ["pipe", "pipe", "pipe"] });
     const reader = new LineReader();
     let stderr = "";
     let spawnError: Error | null = null;
@@ -81,10 +127,20 @@ export class Dut {
     });
     child.on("close", () => reader.end());
 
-    const dut = new Dut(child, reader);
+    const dut = new Dut(child, reader, engine, strict);
     const header = await reader.next();
     if (spawnError) throw new CircError(`failed to spawn ${BINARY}: ${(spawnError as Error).message}`);
-    if (header === null) throw new CircError(`circ-compile produced no output${stderr ? `:\n${stderr}` : ""}`);
+    if (header === null) {
+      // A compiler that reads the circuit always prints a first line. One
+      // that prints none after `--engine=` is one too old to know the flag.
+      if (engine === "compiled") {
+        throw new CircError(
+          `the compiled engine was asked for, but this circ-compile (${BINARY}) does not support --engine. ` +
+            `Install a newer circ-compile, or run on the event engine${stderr ? `. It said: ${stderr.trim()}` : ""}`,
+        );
+      }
+      throw new CircError(`circ-compile produced no output${stderr ? `:\n${stderr}` : ""}`);
+    }
 
     if (header.startsWith("error ")) {
       const count = Number(header.slice("error diags=".length)) || 0;
@@ -96,8 +152,17 @@ export class Dut {
       throw new CircError(`circuit failed to compile:\n${diags.join("\n")}`);
     }
 
-    const m = header.match(/^ready proto=(\d+) pins=(\d+) warnings=(\d+)$/);
+    const m = header.match(/^ready proto=(\d+) pins=(\d+) warnings=(\d+)((?: \S+=\S+)*)$/);
     if (!m) throw new CircError(`unexpected handshake: ${header}`);
+    // A compiled session names itself after the three fields; an event
+    // session adds nothing. Fields this binding does not know are ignored.
+    const fields = new Map(m[4].trim().split(" ").filter(Boolean).map((f) => f.split("=", 2) as [string, string]));
+    if ((fields.get("engine") ?? "event") !== engine) {
+      throw new CircError(`asked for the ${engine} engine, but the handshake says: ${header}`);
+    }
+    if (engine === "compiled" && fields.get("strict") !== (strict ? "on" : "off")) {
+      throw new CircError(`asked for strict ${strict ? "on" : "off"}, but the handshake says: ${header}`);
+    }
     if (Number(m[1]) !== PROTO_VERSION) {
       throw new CircError(`unsupported sim protocol version ${m[1]} (this binding speaks ${PROTO_VERSION})`);
     }
@@ -194,6 +259,25 @@ export class Dut {
     return out;
   }
 
+  /**
+   * What the compiled engine has to report: the fault that stopped a strict
+   * session, or every place a session that is not strict has warned about.
+   * `reset()` clears the list. Always empty on the event engine.
+   */
+  async faults(): Promise<Fault[]> {
+    const reply = await this.#cmd("faults");
+    const m = reply.match(/^faults (\d+)$/);
+    if (!m) throw new CircError(`faults: ${reply}`);
+    const out: Fault[] = [];
+    for (let i = 0; i < Number(m[1]); i++) {
+      const line = await this.#reader.next();
+      const fm = line?.match(/^fault (race|nosettle) (.*)$/);
+      if (!fm) throw new CircError(`malformed fault record: ${line}`);
+      out.push({ kind: fm[1] as Fault["kind"], message: fm[2] });
+    }
+    return out;
+  }
+
   /** End the session and the subprocess. */
   async close(): Promise<void> {
     if (this.#child.exitCode === null && !this.#child.killed) {
@@ -205,6 +289,6 @@ export class Dut {
 }
 
 /** Compile `circuitPath` and open a drive session. */
-export function load(circuitPath: string): Promise<Dut> {
-  return Dut.load(circuitPath);
+export function load(circuitPath: string, options: LoadOptions = {}): Promise<Dut> {
+  return Dut.load(circuitPath, options);
 }
