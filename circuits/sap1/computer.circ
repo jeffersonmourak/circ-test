@@ -1,9 +1,12 @@
 // Ben Eater's 8-bit breadboard computer (the SAP-1), module by module.
 // README.md walks through the design and shows how to program and run it.
 //
-// To see it run in the playground:
-//   1. Click Live, then click the reset pin on and off.
-//   2. Open Clock, choose the clock pin, and press Start.
+// To see it run in the playground, with the link's two panels:
+//   1. In the Data panel, find the row named reset under INPUT. Switch
+//      it on, then off. (The Reset button at the foot of that panel is
+//      something else: it rebuilds the circuit.)
+//   2. Press Start in the Clock panel.
+//   3. Watch the out row at the end of the Data panel.
 // The playground link carries a program in the RAM that counts on the
 // out pin: up to 255, then down to 0, forever. One count takes 20 clock
 // cycles. carry_flag lights at the top and zero_flag at the bottom.
