@@ -1,8 +1,8 @@
 // Ben Eater's 8-bit breadboard computer (the SAP-1), module by module.
 // README.md walks through the design and shows how to program and run it.
 //
-// To run: pulse reset, key a program in with prog, the switches and
-// write, then toggle clock.
+// To run: load a program into the RAM, pulse reset, then toggle clock.
+// The scripts in programs/ key a program in through the switches.
 import clock "clock.circ"
 import register "register.circ"
 import alu "alu.circ"
@@ -11,6 +11,7 @@ import memory "ram.circ"
 import program_counter "program_counter.circ"
 import instruction_register "instruction_register.circ"
 import display_register "output_register.circ"
+import flags_register "flags_register.circ"
 import control "control.circ"
 
 // ---- Front panel ----
@@ -28,7 +29,7 @@ clock timing(astable = clock, step = step, manual = manual, hlt = hlt.out)
 wire clk(in = timing.clk)
 
 // ---- Control logic ----
-control logic(opcode = opcode.out, clk = timing.clk_n, clr = reset)
+control logic(opcode = opcode.out, cf = flags.cf, zf = flags.zf, clk = timing.clk_n, clr = reset)
 wire hlt(in = logic.hlt)
 wire mi(in = logic.mi)
 wire ri(in = logic.ri)
@@ -44,6 +45,7 @@ wire oi(in = logic.oi)
 wire ce(in = logic.ce)
 wire co(in = logic.co)
 wire j(in = logic.j)
+wire fi(in = logic.fi)
 
 // ---- The modules ----
 program_counter pc(d = bus.out[0..4], count = ce.out, load = j.out, enable = co.out, clk = clk.out, clr = reset)
@@ -54,6 +56,7 @@ wire[4] opcode(in = ir.opcode)
 register a(d = bus.out, load = ai.out, enable = ao.out, clk = clk.out, clr = reset)
 register b(d = bus.out, load = bi.out, enable = gnd.out, clk = clk.out, clr = reset)
 alu sum(a = a.q, b = b.q, subtract = su.out, enable = eo.out)
+flags_register flags(carry = sum.carry, zero = sum.zero, load = fi.out, clk = clk.out, clr = reset)
 display_register display(d = bus.out, load = oi.out, clk = clk.out, clr = reset)
 
 // ---- The bus ----
@@ -83,8 +86,10 @@ output[8] a_leds(in = a.q)
 output[8] b_leds(in = b.q)
 output[8] sum_leds(in = sum.sum)
 output carry(in = sum.carry)
+output carry_flag(in = flags.cf)
+output zero_flag(in = flags.zf)
 output[3] step_leds(in = logic.step)
-output[15] control_word(in = {j.out, co.out, ce.out, oi.out, bi.out, su.out, eo.out, ao.out, ai.out, ii.out, io.out, ro.out, ri.out, mi.out, hlt.out})
+output[16] control_word(in = {fi.out, j.out, co.out, ce.out, oi.out, bi.out, su.out, eo.out, ao.out, ai.out, ii.out, io.out, ro.out, ri.out, mi.out, hlt.out})
 output clk_led(in = clk.out)
 
 // ---- The display ----

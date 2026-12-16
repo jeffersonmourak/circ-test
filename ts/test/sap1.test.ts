@@ -2,6 +2,7 @@
 // module, then the whole machine running a program. See
 // circuits/sap1/README.md for the design.
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import { load, type Dut } from "../src/index.ts";
 
 const circuit = (name: string) => new URL(`../../circuits/sap1/${name}.circ`, import.meta.url).pathname;
@@ -107,17 +108,19 @@ test("sap1 full_adder: exhaustive", async () => {
   });
 });
 
-test("sap1 alu: adds, subtracts, carries, and drives the bus only when enabled", async () => {
+test("sap1 alu: adds, subtracts, carries, detects zero, and drives the bus only when enabled", async () => {
   await withDut("alu", async (dut) => {
     const values = [0, 1, 2, 14, 28, 0x55, 0x7f, 0x80, 0xaa, 0xfe, 0xff];
     await dut.set("enable", 0);
     for (const a of values) {
       for (const b of values) {
-        const add = await dut.eval({ a, b, subtract: 0 }, ["sum", "carry", "bus"]);
+        const add = await dut.eval({ a, b, subtract: 0 }, ["sum", "carry", "zero", "bus"]);
         expect(Number(add.sum.value)).toBe((a + b) & 0xff);
+        expect(Number(add.zero.value)).toBe(((a + b) & 0xff) === 0 ? 1 : 0);
         expect(Number(add.carry.value)).toBe((a + b) >> 8);
         expect(Number(add.bus.value)).toBe(0);
-        const sub = await dut.eval({ subtract: 1 }, ["sum", "carry"]);
+        const sub = await dut.eval({ subtract: 1 }, ["sum", "carry", "zero"]);
+        expect(Number(sub.zero.value)).toBe(a === b ? 1 : 0);
         expect(Number(sub.sum.value)).toBe((a - b) & 0xff);
         // Subtracting adds the complement, so carry means "no borrow".
         expect(Number(sub.carry.value)).toBe(a >= b ? 1 : 0);
@@ -260,36 +263,63 @@ test("sap1 output_register: loads only when told to", async () => {
   });
 });
 
+test("sap1 flags_register: takes the flags only while load is high", async () => {
+  await withDut("flags_register", async (dut) => {
+    await drive(dut, { clk: 0, carry: 0, zero: 0, load: 0, clr: 1 });
+    await dut.set("clr", 0);
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([0, 0]);
+    // Without load a clock edge changes nothing.
+    await drive(dut, { carry: 1, zero: 1 });
+    await pulse(dut, "clk");
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([0, 0]);
+    await drive(dut, { zero: 0, load: 1 });
+    await pulse(dut, "clk");
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([1, 0]);
+    // The flags outlive the sum that set them.
+    await drive(dut, { carry: 0, zero: 1, load: 0 });
+    await pulse(dut, "clk");
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([1, 0]);
+    await dut.set("load", 1);
+    await pulse(dut, "clk");
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([0, 1]);
+    await dut.set("clr", 1);
+    expect([await int(dut, "cf"), await int(dut, "zf")]).toEqual([0, 0]);
+  });
+});
+
 // The control word, most significant bit first, as on the breadboard.
-const SIGNALS = ["hlt", "mi", "ri", "ro", "io", "ii", "ai", "ao", "eo", "su", "bi", "oi", "ce", "co", "j"];
+const SIGNALS = ["hlt", "mi", "ri", "ro", "io", "ii", "ai", "ao", "eo", "su", "bi", "oi", "ce", "co", "j", "fi"];
 const FETCH = ["co mi", "ro ii ce"];
-// Steps T2, T3, T4 of each instruction.
-const MICROCODE: Record<number, [string, string, string]> = {
+// Steps T2, T3, T4 of each instruction, given the two flags.
+const microcode = (cf: number, zf: number): Record<number, [string, string, string]> => ({
   0b0000: ["", "", ""], // NOP
   0b0001: ["io mi", "ro ai", ""], // LDA
-  0b0010: ["io mi", "ro bi", "eo ai"], // ADD
-  0b0011: ["io mi", "ro bi", "eo ai su"], // SUB
+  0b0010: ["io mi", "ro bi", "eo ai fi"], // ADD
+  0b0011: ["io mi", "ro bi", "eo ai su fi"], // SUB
   0b0100: ["io mi", "ao ri", ""], // STA
   0b0101: ["io ai", "", ""], // LDI
   0b0110: ["io j", "", ""], // JMP
+  0b0111: [cf ? "io j" : "", "", ""], // JC
+  0b1000: [zf ? "io j" : "", "", ""], // JZ
   0b1110: ["ao oi", "", ""], // OUT
   0b1111: ["hlt", "", ""], // HLT
-};
+});
 
-test("sap1 control: every opcode produces its microcode, step by step", async () => {
+test("sap1 control: every opcode produces its microcode, step by step, under every flag", async () => {
   await withDut("control", async (dut) => {
-    for (let opcode = 0; opcode < 16; opcode++) {
+    for (let run = 0; run < 64; run++) {
+      const opcode = run & 15, cf = (run >> 4) & 1, zf = run >> 5;
       // Opcodes with no instruction behave as NOP.
-      const steps = [...FETCH, ...(MICROCODE[opcode] ?? ["", "", ""])];
-      await drive(dut, { clk: 0, opcode, clr: 1 });
+      const steps = [...FETCH, ...(microcode(cf, zf)[opcode] ?? ["", "", ""])];
+      await drive(dut, { clk: 0, opcode, cf, zf, clr: 1 });
       await dut.set("clr", 0);
       // Six steps: the sixth shows the counter back at T0.
       for (let t = 0; t < 6; t++) {
         expect(await int(dut, "step")).toBe(t % 5);
         const expected = new Set(steps[t % 5].split(" ").filter(Boolean));
         for (const signal of SIGNALS) {
-          expect(`${opcode}/T${t % 5}/${signal}=${await int(dut, signal)}`).toBe(
-            `${opcode}/T${t % 5}/${signal}=${expected.has(signal) ? 1 : 0}`,
+          expect(`${opcode}/cf${cf}/zf${zf}/T${t % 5}/${signal}=${await int(dut, signal)}`).toBe(
+            `${opcode}/cf${cf}/zf${zf}/T${t % 5}/${signal}=${expected.has(signal) ? 1 : 0}`,
           );
         }
         await pulse(dut, "clk");
@@ -300,7 +330,7 @@ test("sap1 control: every opcode produces its microcode, step by step", async ()
 
 // ---- The whole computer ----
 
-const LDA = 0x10, ADD = 0x20, SUB = 0x30, STA = 0x40, LDI = 0x50, JMP = 0x60, OUT = 0xe0, HLT = 0xf0;
+const LDA = 0x10, ADD = 0x20, SUB = 0x30, STA = 0x40, LDI = 0x50, JMP = 0x60, JC = 0x70, JZ = 0x80, OUT = 0xe0, HLT = 0xf0;
 
 /** Power on, hold reset, and key the program in through the DIP switches. */
 async function program(dut: Dut, memory: Record<number, number>): Promise<void> {
@@ -314,10 +344,35 @@ async function program(dut: Dut, memory: Record<number, number>): Promise<void> 
   await dut.set("reset", 0);
 }
 
+/**
+ * Run a script from circuits/sap1/programs, the files a reader pipes into
+ * `--sim` or pastes into the playground's console.
+ */
+async function runScript(dut: Dut, name: string): Promise<void> {
+  const text = readFileSync(new URL(`../../circuits/sap1/programs/${name}.sim`, import.meta.url), "utf8");
+  for (const line of text.split("\n")) {
+    if (line.trim() === "" || line.startsWith("#")) continue;
+    const [verb, pin, value] = line.split(" ");
+    if (verb !== "set") throw new Error(`${name}.sim: only set lines are expected, got '${line}'`);
+    await dut.set(pin, Number(value));
+  }
+}
+
+/** Clock for a number of cycles and return each new value of the display. */
+async function watchOut(dut: Dut, cycles: number): Promise<number[]> {
+  const shown = [await int(dut, "out")];
+  for (let n = 0; n < cycles; n++) {
+    await pulse(dut, "clock");
+    const out = await int(dut, "out");
+    if (shown[shown.length - 1] !== out) shown.push(out);
+  }
+  return shown;
+}
+
 /** Clock until the computer halts. Returns the number of clock cycles. */
 async function runUntilHalt(dut: Dut, limit = 500): Promise<number> {
   for (let cycles = 0; cycles < limit; cycles++) {
-    if ((await dut.getInt("control_word")) >> 14n) return cycles;
+    if ((await dut.getInt("control_word")) >> 15n) return cycles;
     await dut.set("clock", 1);
     await dut.set("clock", 0);
   }
@@ -391,7 +446,7 @@ test("sap1 computer: LDI, STA, SUB and JMP (count down from 3)", async () => {
     });
     const shown: number[] = [];
     for (let cycles = 0; cycles < 500; cycles++) {
-      if ((await dut.getInt("control_word")) >> 14n) break;
+      if ((await dut.getInt("control_word")) >> 15n) break;
       await pulse(dut, "clock");
       const out = await int(dut, "out");
       if (shown[shown.length - 1] !== out) shown.push(out);
@@ -401,5 +456,92 @@ test("sap1 computer: LDI, STA, SUB and JMP (count down from 3)", async () => {
     // STA wrote the counter back to RAM: address 15 holds the 2 from step 4.
     await drive(dut, { prog: 1, address_switches: 15 });
     expect(await int(dut, "ram_leds")).toBe(2);
+  });
+});
+
+test("sap1 computer: ADD and SUB set the flags, and only they do", async () => {
+  await withDut("computer", async (dut) => {
+    // 0: LDI 15   a = 15
+    // 1: ADD 14   a = 15 + 241 = 256: carry and zero
+    // 2: LDI 1    the flags stay
+    // 3: SUB 13   a = 1 - 2: a borrow, so no carry, and not zero
+    // 4: HLT
+    await program(dut, { 0: LDI | 15, 1: ADD | 14, 2: LDI | 1, 3: SUB | 13, 4: HLT, 13: 2, 14: 241 });
+    const flags = async () => [await int(dut, "carry_flag"), await int(dut, "zero_flag")];
+    expect(await flags()).toEqual([0, 0]);
+    for (let n = 0; n < 5; n++) await pulse(dut, "clock");
+    expect(await flags()).toEqual([0, 0]);
+    for (let n = 0; n < 5; n++) await pulse(dut, "clock");
+    expect(await int(dut, "a_leds")).toBe(0);
+    expect(await flags()).toEqual([1, 1]);
+    for (let n = 0; n < 5; n++) await pulse(dut, "clock");
+    expect(await int(dut, "a_leds")).toBe(1);
+    expect(await flags()).toEqual([1, 1]);
+    for (let n = 0; n < 5; n++) await pulse(dut, "clock");
+    expect(await int(dut, "a_leds")).toBe(255);
+    expect(await flags()).toEqual([0, 0]);
+    // The reset button clears them with everything else.
+    await pulse(dut, "reset");
+    expect(await flags()).toEqual([0, 0]);
+  });
+});
+
+test("sap1 computer: JC and JZ jump only while their flag is set", async () => {
+  await withDut("computer", async (dut) => {
+    // 0: LDI 1
+    // 1: ADD 15   a = 1 + 255 = 0: carry and zero
+    // 2: JC 4     taken
+    // 3: HLT
+    // 4: JZ 6     taken
+    // 5: HLT
+    // 6: ADD 14   a = 0 + 1: neither flag
+    // 7: JC 3     not taken
+    // 8: JZ 3     not taken
+    // 9: OUT
+    // 10: HLT
+    await program(dut, {
+      0: LDI | 1, 1: ADD | 15, 2: JC | 4, 3: HLT, 4: JZ | 6, 5: HLT,
+      6: ADD | 14, 7: JC | 3, 8: JZ | 3, 9: OUT, 10: HLT, 14: 1, 15: 255,
+    });
+    await runUntilHalt(dut);
+    expect(await int(dut, "pc_leds")).toBe(11);
+    expect(await int(dut, "out")).toBe(1);
+  });
+});
+
+test("sap1 programs/add.sim: shows 42 and halts", async () => {
+  await withDut("computer", async (dut) => {
+    await runScript(dut, "add");
+    expect(await runUntilHalt(dut)).toBe(17);
+    expect(await int(dut, "out")).toBe(42);
+  });
+});
+
+test("sap1 programs/multiply.sim: a loop that JC ends, 7 times 6", async () => {
+  await withDut("computer", async (dut) => {
+    await runScript(dut, "multiply");
+    await runUntilHalt(dut, 1000);
+    expect(await int(dut, "out")).toBe(42);
+  });
+});
+
+test("sap1 programs/count.sim: counts up to 255 on JC and back down to 0 on JZ", async () => {
+  await withDut("computer", async (dut) => {
+    await runScript(dut, "count");
+    // Up takes 256 passes of four instructions, down 256 of four; then up again.
+    const shown = await watchOut(dut, (256 + 256 + 4) * 4 * 5);
+    const up = Array.from({ length: 256 }, (_, n) => n);
+    const down = Array.from({ length: 255 }, (_, n) => 254 - n);
+    expect(shown.slice(0, 514)).toEqual([...up, ...down, 1, 2, 3]);
+  });
+}, 60_000);
+
+test("sap1 programs/fibonacci.sim: the sequence to 233, then again", async () => {
+  await withDut("computer", async (dut) => {
+    await runScript(dut, "fibonacci");
+    const shown = await watchOut(dut, 16 * 10 * 5);
+    // The display holds one value for both 1s.
+    const once = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
+    expect(shown.slice(0, 16)).toEqual([...once, 0, 1, 2]);
   });
 });

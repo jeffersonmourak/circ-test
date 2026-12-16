@@ -107,7 +107,7 @@ test "sap1 full_adder: exhaustive" {
     }
 }
 
-test "sap1 alu: adds, subtracts, carries, and drives the bus only when enabled" {
+test "sap1 alu: adds, subtracts, carries, detects zero, and drives the bus only when enabled" {
     var dut = try loadModule("alu");
     defer dut.close();
     const values = [_]u64{ 0, 1, 2, 14, 28, 0x55, 0x7f, 0x80, 0xaa, 0xfe, 0xff };
@@ -117,11 +117,13 @@ test "sap1 alu: adds, subtracts, carries, and drives the bus only when enabled" 
             try drive(&dut, &.{ .{ "a", a }, .{ "b", b }, .{ "subtract", 0 } });
             try expectPin(&dut, "sum", (a + b) & 0xff);
             try expectPin(&dut, "carry", (a + b) >> 8);
+            try expectPin(&dut, "zero", @intFromBool((a + b) & 0xff == 0));
             try expectPin(&dut, "bus", 0);
             try dut.set("subtract", 1);
             try expectPin(&dut, "sum", (a -% b) & 0xff);
             // Subtracting adds the complement, so carry means "no borrow".
             try expectPin(&dut, "carry", @intFromBool(a >= b));
+            try expectPin(&dut, "zero", @intFromBool(a == b));
         }
     }
     try drive(&dut, &.{ .{ "a", 28 }, .{ "b", 14 }, .{ "subtract", 0 }, .{ "enable", 1 } });
@@ -265,19 +267,49 @@ test "sap1 output_register: loads only when told to" {
 }
 
 // The control word, most significant bit first, as on the breadboard.
-const signals = [_][]const u8{ "hlt", "mi", "ri", "ro", "io", "ii", "ai", "ao", "eo", "su", "bi", "oi", "ce", "co", "j" };
+fn expectFlags(dut: *circ.Dut, cf: u64, zf: u64) !void {
+    try expectPin(dut, "cf", cf);
+    try expectPin(dut, "zf", zf);
+}
+
+test "sap1 flags_register: takes the flags only while load is high" {
+    var dut = try loadModule("flags_register");
+    defer dut.close();
+    try drive(&dut, &.{ .{ "clk", 0 }, .{ "carry", 0 }, .{ "zero", 0 }, .{ "load", 0 }, .{ "clr", 1 }, .{ "clr", 0 } });
+    try expectFlags(&dut, 0, 0);
+    // Without load a clock edge changes nothing.
+    try drive(&dut, &.{ .{ "carry", 1 }, .{ "zero", 1 } });
+    try pulse(&dut, "clk");
+    try expectFlags(&dut, 0, 0);
+    try drive(&dut, &.{ .{ "zero", 0 }, .{ "load", 1 } });
+    try pulse(&dut, "clk");
+    try expectFlags(&dut, 1, 0);
+    // The flags outlive the sum that set them.
+    try drive(&dut, &.{ .{ "carry", 0 }, .{ "zero", 1 }, .{ "load", 0 } });
+    try pulse(&dut, "clk");
+    try expectFlags(&dut, 1, 0);
+    try dut.set("load", 1);
+    try pulse(&dut, "clk");
+    try expectFlags(&dut, 0, 1);
+    try dut.set("clr", 1);
+    try expectFlags(&dut, 0, 0);
+}
+
+const signals = [_][]const u8{ "hlt", "mi", "ri", "ro", "io", "ii", "ai", "ao", "eo", "su", "bi", "oi", "ce", "co", "j", "fi" };
 const fetch = [2][]const u8{ "co mi", "ro ii ce" };
 const nop = [3][]const u8{ "", "", "" };
 
-/// Steps T2, T3, T4 of each instruction.
-fn microcode(opcode: u64) [3][]const u8 {
+/// Steps T2, T3, T4 of each instruction, given the two flags.
+fn microcode(opcode: u64, cf: u64, zf: u64) [3][]const u8 {
     return switch (opcode) {
         0b0001 => .{ "io mi", "ro ai", "" }, // LDA
-        0b0010 => .{ "io mi", "ro bi", "eo ai" }, // ADD
-        0b0011 => .{ "io mi", "ro bi", "eo ai su" }, // SUB
+        0b0010 => .{ "io mi", "ro bi", "eo ai fi" }, // ADD
+        0b0011 => .{ "io mi", "ro bi", "eo ai su fi" }, // SUB
         0b0100 => .{ "io mi", "ao ri", "" }, // STA
         0b0101 => .{ "io ai", "", "" }, // LDI
         0b0110 => .{ "io j", "", "" }, // JMP
+        0b0111 => .{ if (cf == 1) "io j" else "", "", "" }, // JC
+        0b1000 => .{ if (zf == 1) "io j" else "", "", "" }, // JZ
         0b1110 => .{ "ao oi", "", "" }, // OUT
         0b1111 => .{ "hlt", "", "" }, // HLT
         // NOP, and the opcodes with no instruction.
@@ -291,13 +323,16 @@ fn listed(list: []const u8, signal: []const u8) bool {
     return false;
 }
 
-test "sap1 control: every opcode produces its microcode, step by step" {
+test "sap1 control: every opcode produces its microcode, step by step, under every flag" {
     var dut = try loadModule("control");
     defer dut.close();
-    var opcode: u64 = 0;
-    while (opcode < 16) : (opcode += 1) {
-        const steps = fetch ++ microcode(opcode);
-        try drive(&dut, &.{ .{ "clk", 0 }, .{ "opcode", opcode }, .{ "clr", 1 }, .{ "clr", 0 } });
+    var run: u64 = 0;
+    while (run < 64) : (run += 1) {
+        const opcode = run & 15;
+        const cf = (run >> 4) & 1;
+        const zf = run >> 5;
+        const steps = fetch ++ microcode(opcode, cf, zf);
+        try drive(&dut, &.{ .{ "clk", 0 }, .{ "opcode", opcode }, .{ "cf", cf }, .{ "zf", zf }, .{ "clr", 1 }, .{ "clr", 0 } });
         // Six steps: the sixth shows the counter back at T0.
         var t: u64 = 0;
         while (t < 6) : (t += 1) {
@@ -305,7 +340,7 @@ test "sap1 control: every opcode produces its microcode, step by step" {
             for (signals) |signal| {
                 const expected: u64 = @intFromBool(listed(steps[t % 5], signal));
                 expectPin(&dut, signal, expected) catch |err| {
-                    std.debug.print("opcode {d} step T{d} signal {s}\n", .{ opcode, t % 5, signal });
+                    std.debug.print("opcode {d} cf {d} zf {d} step T{d} signal {s}\n", .{ opcode, cf, zf, t % 5, signal });
                     return err;
                 };
             }
@@ -322,6 +357,8 @@ const SUB = 0x30;
 const STA = 0x40;
 const LDI = 0x50;
 const JMP = 0x60;
+const JC = 0x70;
+const JZ = 0x80;
 const OUT = 0xe0;
 const HLT = 0xf0;
 
@@ -339,7 +376,47 @@ fn program(dut: *circ.Dut, memory: []const [2]u64) !void {
 }
 
 fn halted(dut: *circ.Dut) !bool {
-    return (try dut.getInt("control_word")) >> 14 == 1;
+    return (try dut.getInt("control_word")) >> 15 == 1;
+}
+
+/// Clock until the computer halts. Returns the number of clock cycles.
+fn runUntilHalt(dut: *circ.Dut, limit: usize) !usize {
+    var cycles: usize = 0;
+    while (!try halted(dut)) : (cycles += 1) {
+        try std.testing.expect(cycles < limit);
+        try pulse(dut, "clock");
+    }
+    return cycles;
+}
+
+/// Run a script from circuits/sap1/programs, the files a reader pipes into
+/// `--sim` or pastes into the playground's console.
+fn runScript(dut: *circ.Dut, comptime name: []const u8) !void {
+    const allocator = std.testing.allocator;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "{s}/sap1/programs/{s}.sim", .{ build_options.circuits_dir, name });
+    const text = try std.fs.cwd().readFileAlloc(allocator, path, 1 << 20);
+    defer allocator.free(text);
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line[0] == '#') continue;
+        var words = std.mem.tokenizeScalar(u8, line, ' ');
+        // Only set lines are expected.
+        try std.testing.expectEqualStrings("set", words.next().?);
+        const pin = words.next().?;
+        try dut.set(pin, try std.fmt.parseInt(u64, words.next().?, 0));
+    }
+}
+
+/// Clock for a number of cycles and keep each new value of the display.
+fn watchOut(dut: *circ.Dut, cycles: usize, shown: *std.ArrayList(u64)) !void {
+    const allocator = std.testing.allocator;
+    try shown.append(allocator, try dut.getInt("out"));
+    for (0..cycles) |_| {
+        try pulse(dut, "clock");
+        const out = try dut.getInt("out");
+        if (shown.items[shown.items.len - 1] != out) try shown.append(allocator, out);
+    }
 }
 
 test "sap1 computer: adds 28 and 14 and shows 42" {
@@ -418,4 +495,105 @@ test "sap1 computer: LDI, STA, SUB and JMP (count down from 3)" {
     // STA wrote the counter back to RAM: address 15 holds the 2 from step 4.
     try drive(&dut, &.{ .{ "prog", 1 }, .{ "address_switches", 15 } });
     try expectPin(&dut, "ram_leds", 2);
+}
+
+fn expectFlagLeds(dut: *circ.Dut, cf: u64, zf: u64) !void {
+    try expectPin(dut, "carry_flag", cf);
+    try expectPin(dut, "zero_flag", zf);
+}
+
+test "sap1 computer: ADD and SUB set the flags, and only they do" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try program(&dut, &.{
+        .{ 0, LDI | 15 }, // a = 15
+        .{ 1, ADD | 14 }, // a = 15 + 241 = 256: carry and zero
+        .{ 2, LDI | 1 }, //  the flags stay
+        .{ 3, SUB | 13 }, // a = 1 - 2: a borrow, so no carry, and not zero
+        .{ 4, HLT },
+        .{ 13, 2 },
+        .{ 14, 241 },
+    });
+    try expectFlagLeds(&dut, 0, 0);
+    for (0..5) |_| try pulse(&dut, "clock");
+    try expectFlagLeds(&dut, 0, 0);
+    for (0..5) |_| try pulse(&dut, "clock");
+    try expectPin(&dut, "a_leds", 0);
+    try expectFlagLeds(&dut, 1, 1);
+    for (0..5) |_| try pulse(&dut, "clock");
+    try expectPin(&dut, "a_leds", 1);
+    try expectFlagLeds(&dut, 1, 1);
+    for (0..5) |_| try pulse(&dut, "clock");
+    try expectPin(&dut, "a_leds", 255);
+    try expectFlagLeds(&dut, 0, 0);
+    // The reset button clears them with everything else.
+    try pulse(&dut, "reset");
+    try expectFlagLeds(&dut, 0, 0);
+}
+
+test "sap1 computer: JC and JZ jump only while their flag is set" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try program(&dut, &.{
+        .{ 0, LDI | 1 },
+        .{ 1, ADD | 15 }, // a = 1 + 255 = 0: carry and zero
+        .{ 2, JC | 4 }, //   taken
+        .{ 3, HLT },
+        .{ 4, JZ | 6 }, //   taken
+        .{ 5, HLT },
+        .{ 6, ADD | 14 }, // a = 0 + 1: neither flag
+        .{ 7, JC | 3 }, //   not taken
+        .{ 8, JZ | 3 }, //   not taken
+        .{ 9, OUT },
+        .{ 10, HLT },
+        .{ 14, 1 },
+        .{ 15, 255 },
+    });
+    _ = try runUntilHalt(&dut, 500);
+    try expectPin(&dut, "pc_leds", 11);
+    try expectPin(&dut, "out", 1);
+}
+
+test "sap1 programs/add.sim: shows 42 and halts" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try runScript(&dut, "add");
+    try expectEqual(@as(usize, 17), try runUntilHalt(&dut, 500));
+    try expectPin(&dut, "out", 42);
+}
+
+test "sap1 programs/multiply.sim: a loop that JC ends, 7 times 6" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try runScript(&dut, "multiply");
+    _ = try runUntilHalt(&dut, 1000);
+    try expectPin(&dut, "out", 42);
+}
+
+test "sap1 programs/count.sim: counts up to 255 on JC and back down to 0 on JZ" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try runScript(&dut, "count");
+    var shown: std.ArrayList(u64) = .empty;
+    defer shown.deinit(std.testing.allocator);
+    // Up takes 256 passes of four instructions, down 256 of four; then up again.
+    try watchOut(&dut, (256 + 256 + 4) * 4 * 5, &shown);
+    var expected: [514]u64 = undefined;
+    for (0..256) |n| expected[n] = n;
+    for (0..255) |n| expected[256 + n] = 254 - n;
+    expected[511] = 1;
+    expected[512] = 2;
+    expected[513] = 3;
+    try std.testing.expectEqualSlices(u64, &expected, shown.items[0..514]);
+}
+
+test "sap1 programs/fibonacci.sim: the sequence to 233, then again" {
+    var dut = try loadModule("computer");
+    defer dut.close();
+    try runScript(&dut, "fibonacci");
+    var shown: std.ArrayList(u64) = .empty;
+    defer shown.deinit(std.testing.allocator);
+    try watchOut(&dut, 16 * 10 * 5, &shown);
+    // The display holds one value for both 1s.
+    try std.testing.expectEqualSlices(u64, &.{ 0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 0, 1, 2 }, shown.items[0..16]);
 }

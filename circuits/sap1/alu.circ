@@ -23,6 +23,12 @@ full_adder add7(a = a[7], b = y.out[7], cin = add6.cout)
 wire[8] result(in = {add0.sum, add1.sum, add2.sum, add3.sum, add4.sum, add5.sum, add6.sum, add7.sum})
 output[8] sum(in = result.out)
 output carry(in = add7.cout)
+// Zero: high when no bit of the sum is set (the NOR gates and the AND
+// of the flags video).
+or any_low(a = or(a = result.out[0], b = result.out[1]).out, b = or(a = result.out[2], b = result.out[3]).out)
+or any_high(a = or(a = result.out[4], b = result.out[5]).out, b = or(a = result.out[6], b = result.out[7]).out)
+nor none(a = any_low.out, b = any_high.out)
+output zero(in = none.out)
 
 and[8] drive(a = result.out, b = {enable, enable, enable, enable, enable, enable, enable, enable})
 output[8] bus(in = drive.out)

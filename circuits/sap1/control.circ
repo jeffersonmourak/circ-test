@@ -1,5 +1,5 @@
 // Control logic: turns the opcode and the step counter into the control
-// word, the fifteen signals that tell every other module what to do.
+// word, the sixteen signals that tell every other module what to do.
 // On the breadboard: a 74LS161 step counter, a 74LS138 that decodes it
 // into T0..T4, and two EEPROMs holding the microcode. The EEPROM
 // contents are written out here as gates, one line per control signal.
@@ -7,11 +7,13 @@
 //   opcode       T2        T3        T4
 //   0000 NOP
 //   0001 LDA     IO MI     RO AI
-//   0010 ADD     IO MI     RO BI     EO AI
-//   0011 SUB     IO MI     RO BI     EO AI SU
+//   0010 ADD     IO MI     RO BI     EO AI FI
+//   0011 SUB     IO MI     RO BI     EO AI SU FI
 //   0100 STA     IO MI     AO RI
 //   0101 LDI     IO AI
 //   0110 JMP     IO J
+//   0111 JC      IO J      (only while the carry flag is set)
+//   1000 JZ      IO J      (only while the zero flag is set)
 //   1110 OUT     AO OI
 //   1111 HLT     HLT
 //
@@ -19,6 +21,9 @@
 import d_flip_flop "d_flip_flop.circ"
 
 input[4] opcode
+// The flags register. The breadboard feeds these to two more EEPROM
+// address lines.
+input cf, zf
 // clk is the inverted clock: the step changes on the falling edge, so
 // the control word is steady when the registers load on the rising edge.
 input clk, clr
@@ -58,6 +63,8 @@ and sub(a = and(a = o.out[0], b = o.out[1]).out, b = and(a = x.out[2], b = x.out
 and sta(a = and(a = x.out[0], b = x.out[1]).out, b = and(a = o.out[2], b = x.out[3]).out)
 and ldi(a = and(a = o.out[0], b = x.out[1]).out, b = and(a = o.out[2], b = x.out[3]).out)
 and jmp(a = and(a = x.out[0], b = o.out[1]).out, b = and(a = o.out[2], b = x.out[3]).out)
+and jc(a = and(a = o.out[0], b = o.out[1]).out, b = and(a = o.out[2], b = x.out[3]).out)
+and jz(a = and(a = x.out[0], b = x.out[1]).out, b = and(a = x.out[2], b = o.out[3]).out)
 and out_op(a = and(a = x.out[0], b = o.out[1]).out, b = and(a = o.out[2], b = o.out[3]).out)
 and hlt_op(a = and(a = o.out[0], b = o.out[1]).out, b = and(a = o.out[2], b = o.out[3]).out)
 
@@ -65,7 +72,10 @@ or add_sub(a = add.out, b = sub.out)
 or lda_add_sub(a = lda.out, b = add_sub.out)
 // The instructions that use their operand as a memory address.
 or address(a = lda_add_sub.out, b = sta.out)
-or ldi_jmp(a = ldi.out, b = jmp.out)
+// A conditional jump is a jump while its flag is set and a NOP otherwise.
+or conditional(a = and(a = jc.out, b = cf).out, b = and(a = jz.out, b = zf).out)
+or jump(a = jmp.out, b = conditional.out)
+or ldi_jmp(a = ldi.out, b = jump.out)
 or operand(a = address.out, b = ldi_jmp.out)
 
 // ---- The control word ----
@@ -114,5 +124,7 @@ output ce(in = t1.out)
 // CO   program counter out
 output co(in = t0.out)
 // J    jump (program counter in)
-and j_line(a = t2.out, b = jmp.out)
+and j_line(a = t2.out, b = jump.out)
 output j(in = j_line.out)
+// FI   flags register in
+output fi(in = t4_add_sub.out)
