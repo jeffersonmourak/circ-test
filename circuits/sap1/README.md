@@ -100,7 +100,8 @@ of the bus instead.
 
 An 8-bit register that never drives the bus. The breadboard decodes its
 value to four 7-segment digits with an EEPROM; here the host shows the
-number.
+number. The playground link draws the register as a number readout, a
+chip face that reads `q`.
 
 ### Instruction register: `instruction_register.circ`
 
@@ -213,23 +214,26 @@ The link opens two panels, Data and Clock.
 3. Watch the `out` row at the end of the Data panel, which the link
    shows in decimal. One count takes 20 clock cycles, so at 200 Hz it
    moves ten times a second. `carry_flag` lights when the count turns
-   around at 255, and `zero_flag` when it turns again at 0.
+   around at 255, and `zero_flag` when it turns again at 0. The output
+   register on the Live canvas shows the same number: the link draws it
+   as a number readout in place of its box.
 
 To load another program, open the console at the bottom of the page and
 paste the whole of a script from `programs/`. Each line runs in turn.
 Then start the clock again.
 
 The short address forwards to a playground link, which carries the
-source, the RAM's kept image, and the panels to open: Data in decimal,
-and Clock on the `clock` pin at 200 Hz. The `reset` pin
+source, the RAM's kept image, the panels to open (Data in decimal, and
+Clock on the `clock` pin at 200 Hz), and the chip face on the output
+register. The `reset` pin
 restarts the computer and leaves the RAM alone. The console's `reset`
 command rebuilds the circuit: it puts the kept image back, so the count
 program returns even after a pasted script replaced it. A RAM with no
 kept image would come back empty.
 
 To make a fresh link after an edit, press **Share**. The link records
-the panels open at that moment. A link has room for 8192 characters,
-and this project uses about 7900 of them. The
+the panels open at that moment. A link has room for 16,384
+characters, and this project uses about 8100 of them. The
 target of the short address is generated in the compiler repository:
 `bun run scripts/sap1-link.ts <this directory>` in `site/`.
 

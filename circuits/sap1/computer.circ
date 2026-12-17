@@ -6,7 +6,8 @@
 //      it on, then off. (The Reset button at the foot of that panel is
 //      something else: it rebuilds the circuit.)
 //   2. Press Start in the Clock panel.
-//   3. Watch the out row at the end of the Data panel.
+//   3. Watch the out row at the end of the Data panel. The output
+//      register on the canvas shows the same number.
 // The playground link carries a program in the RAM that counts on the
 // out pin: up to 255, then down to 0, forever. One count takes 20 clock
 // cycles. carry_flag lights at the top and zero_flag at the bottom.

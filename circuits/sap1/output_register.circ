@@ -1,7 +1,8 @@
 // Output register: holds the number on the display.
 // On the breadboard it feeds an EEPROM that drives four 7-segment
-// digits. Here the host shows the value. It never drives the bus, so
-// its bus enable is tied low.
+// digits. Here the host shows the value: the playground link draws
+// this module as a number readout. It never drives the bus, so its bus
+// enable is tied low.
 import register "register.circ"
 
 input[8] d
